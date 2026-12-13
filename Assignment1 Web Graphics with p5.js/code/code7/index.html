@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gravity Well</title>
+  <!-- Load p5.js from CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+  <style>
+    body { margin: 0; padding: 0; overflow: hidden; background-color: #05050C; font-family: system-ui, sans-serif; }
+    /* Start / pause menu drawn over the canvas */
+    #menu { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+            background: rgba(3, 4, 12, 0.72); z-index: 10; }
+    #menu.hidden { display: none; }
+    .panel { width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto;
+             background: #0c1020; border: 1px solid #2a3560; border-radius: 12px; padding: 22px 24px; color: #dde4ff; }
+    h1 { margin: 0 0 2px; font-size: 26px; color: #7fe9ff; }
+    .sub { margin: 0 0 16px; color: #8c96bb; font-size: 14px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 9px 0; font-size: 14px; }
+    .row.hidden { display: none; }
+    select, input[type=number] { background: #151b33; color: #e6ebff; border: 1px solid #34406e; border-radius: 6px;
+             padding: 5px 8px; font-size: 14px; width: 210px; }
+    input[type=number] { width: 70px; }
+    input[type=range] { width: 150px; }
+    .val { width: 32px; text-align: right; color: #7fe9ff; font-variant-numeric: tabular-nums; }
+    .buttons { display: flex; gap: 10px; margin-top: 18px; }
+    button { flex: 1; padding: 10px; font-size: 15px; border-radius: 8px; border: 1px solid #3c8fb0; cursor: pointer;
+             background: #12405a; color: #e9fbff; }
+    button:hover { background: #18587c; }
+    button.secondary { background: #151b33; border-color: #34406e; }
+    button.hidden { display: none; }
+    .hint { margin: 14px 0 0; font-size: 12px; color: #7882a8; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div id="menu">
+    <div class="panel">
+      <h1>Gravity Well</h1>
+      <p class="sub">Fire gravity wells to pull planets into your goal.</p>
+
+      <div class="row"><label for="mode">Mode</label>
+        <select id="mode">
+          <option value="solo">Solo</option>
+          <option value="ffa">Free-for-all (every ship has its own goal)</option>
+          <option value="teams">Teams</option>
+        </select></div>
+      <div class="row ffa-only"><label for="ffaShips">Ships</label><input type="number" id="ffaShips" min="2" max="6" value="4"></div>
+      <div class="row teams-only"><label for="teams">Teams</label><input type="number" id="teams" min="2" max="6" value="2"></div>
+      <div class="row teams-only"><label for="teamSize">Ships per team</label><input type="number" id="teamSize" min="1" max="6" value="3"></div>
+
+      <div class="row"><label for="role">You</label>
+        <select id="role">
+          <option value="pilot">Fly your ship</option>
+          <option value="autopilot">Watch your autopilot (jump in any time)</option>
+          <option value="spectate">Just watch (no ship)</option>
+        </select></div>
+      <div class="row auto-only"><label for="autoSkill" id="autoSkillLabel">Autopilot skill</label>
+        <span><input type="range" id="autoSkill" min="0" max="100" value="85"> <span class="val" id="autoSkillVal">85</span></span></div>
+
+      <div class="row multi-only"><label for="difficulty">Bot difficulty</label>
+        <select id="difficulty">
+          <option value="50cc">50cc (easy)</option>
+          <option value="100cc" selected>100cc (normal)</option>
+          <option value="150cc">150cc (hard)</option>
+        </select></div>
+      <div class="row multi-only"><label for="distribution">Skill spread</label>
+        <select id="distribution">
+          <option value="mkwii">Mario Kart Wii style (rivals + pack)</option>
+          <option value="even">Even</option>
+          <option value="fixed">Everyone the same (slider)</option>
+        </select></div>
+      <div class="row multi-only fixed-only"><label for="fixedSkill">Bot skill</label>
+        <span><input type="range" id="fixedSkill" min="0" max="100" value="60"> <span class="val" id="fixedSkillVal">60</span></span></div>
+      <div class="row multi-only"><label for="rubberBand">Rubber-banding (trailing bots try harder)</label>
+        <input type="checkbox" id="rubberBand" checked></div>
+
+      <div class="row"><label for="bodies">Planets</label><input type="number" id="bodies" min="5" max="80" value="40"></div>
+      <div class="row"><label for="roundSeconds">Round length (seconds)</label><input type="number" id="roundSeconds" min="30" max="900" value="180"></div>
+
+      <div class="buttons">
+        <button id="resume" class="secondary hidden">Resume</button>
+        <button id="start">Start</button>
+      </div>
+      <p class="hint">In game: V switches between chase and outside view, [ and ] cycle which ship you watch,
+        B toggles your autopilot, Esc returns here.</p>
+    </div>
+  </div>
+
+  <!-- Game scripts: entities -> AI -> simulation -> view -> menu -> p5 entry point -->
+  <script src="entities.js"></script>
+  <script src="ai.js"></script>
+  <script src="simulation.js"></script>
+  <script src="view.js"></script>
+  <script src="menu.js"></script>
+  <script src="sketch.js"></script>
+</body>
+</html>

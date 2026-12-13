@@ -1,0 +1,400 @@
+// 12/13/2026
+// ==========================================
+// VIEW: cameras, 3D scene drawing and the HUD
+// ==========================================
+// Two camera modes (V toggles):
+//   'chase'   - behind whichever ship is focused (your own, or any bot you switch to with [ / ])
+//   'outside' - the old "look in from outside the box" orbit view: drag to orbit, scroll to zoom,
+//               slowly auto-rotates when you leave the mouse alone
+// Keeping drawing here means simulation.js only deals with physics and rules.
+
+class View {
+  constructor(sim) {
+    this.sim = sim;
+    this.mode = sim.playerShip ? 'chase' : 'outside';
+    this.focus = sim.playerShip || sim.ships[0];
+    this.orbit = { theta: 0.7, phi: 1.15, radius: 2100, idle: 0 };
+    this.hud = createGraphics(windowWidth, windowHeight);
+    this.camBasis = null; // camera vectors saved each frame for projecting 3D points onto the HUD
+  }
+
+  resize() {
+    this.hud = createGraphics(windowWidth, windowHeight);
+  }
+
+  // ---------- Camera controls ----------
+  toggleMode() {
+    this.mode = this.mode === 'chase' ? 'outside' : 'chase';
+  }
+  cycleFocus(dir) {
+    let ships = this.sim.ships;
+    let i = ships.indexOf(this.focus);
+    this.focus = ships[(i + dir + ships.length) % ships.length];
+    this.mode = 'chase';
+  }
+  focusPlayer() {
+    if (this.sim.playerShip) { this.focus = this.sim.playerShip; this.mode = 'chase'; }
+  }
+  // INTERACTION: mouse drag orbits the outside camera
+  drag(dx, dy) {
+    this.orbit.theta -= dx * 0.005;
+    this.orbit.phi = constrain(this.orbit.phi - dy * 0.005, 0.1, PI - 0.1);
+    this.orbit.idle = 0;
+  }
+  // INTERACTION: mouse wheel zooms the outside camera
+  zoom(delta) {
+    this.orbit.radius = constrain(this.orbit.radius * (1 + delta * 0.001), 700, 4500);
+    this.orbit.idle = 0;
+  }
+
+  // Sets the camera for this frame and returns { eye, target, up }
+  placeCamera() {
+    let eye, target, up;
+    let ship = this.focus;
+    if (this.mode === 'outside' || !ship) {
+      let o = this.orbit;
+      if (++o.idle > 180) o.theta += 0.0015; // gentle auto-rotate when idle
+      // Spherical coordinates around the box centre (negative y is "up" on screen in p5)
+      eye = createVector(o.radius * sin(o.phi) * sin(o.theta), -o.radius * cos(o.phi), o.radius * sin(o.phi) * cos(o.theta));
+      target = createVector(0, 0, 0);
+      up = createVector(0, 1, 0);
+    } else {
+      let fwd = ship.forward();
+      up = ship.orientation.rotateVector(createVector(0, 1, 0));
+      if (firstPerson) {
+        eye = p5.Vector.add(ship.pos, p5.Vector.mult(fwd, ship.radius));
+        target = p5.Vector.add(eye, fwd);
+      } else {
+        // chase camera: behind and slightly above the ship, in the ship's own frame
+        let offset = ship.orientation.rotateVector(createVector(0, -25 * PLAYER_SCALE, 80 * PLAYER_SCALE));
+        eye = p5.Vector.add(ship.pos, offset);
+        target = ship.pos.copy();
+      }
+      let sim = this.sim;
+      if (enableCameraShake && sim.shake > 0.5) eye.add(p5.Vector.random3D().mult(sim.shake));
+    }
+    if (this.sim.shake > 0) this.sim.shake *= 0.9;
+
+    camera(eye.x, eye.y, eye.z, target.x, target.y, target.z, up.x, up.y, up.z);
+    perspective(PI / 3, width / height, 1, 12000);
+
+    // Same convention p5 uses: right = forward x up, and "up" points DOWN the screen.
+    let F = p5.Vector.sub(target, eye).normalize();
+    let R = F.copy().cross(up).normalize();
+    let U = R.copy().cross(F).normalize();
+    this.camBasis = { eye: eye.copy(), F, R, U };
+    return eye;
+  }
+
+  // ---------- 3D scene ----------
+  render() {
+    let sim = this.sim;
+    if (!sim.ships.includes(this.focus)) this.focus = sim.playerShip || sim.ships[0];
+    let eye = this.placeCamera();
+    let outside = this.mode === 'outside';
+
+    ambientLight(outside ? 45 : 25);
+    let lightCount = 0;
+    for (let b of sim.bodies) {
+      if (b.type === 'sun' && lightCount < 3) {
+        colorMode(HSB, 360, 100, 100);
+        pointLight(b.sunHue, b.sunSat, 100, b.pos.x, b.pos.y, b.pos.z);
+        colorMode(RGB, 255);
+        lightCount++;
+      }
+    }
+    if (lightCount === 0) directionalLight(220, 215, 210, 1, 0.5, -1);
+    // Only the focused team's goal gets a light (WebGL has a small light budget)
+    let myGoal = sim.goals[this.focus ? this.focus.team : 0];
+    let [gr, gg, gb] = myGoal.color;
+    pointLight(gr * 0.6, gg * 0.6, gb * 0.6, myGoal.pos.x + myGoal.inward.x * 50, myGoal.pos.y + myGoal.inward.y * 50, myGoal.pos.z + myGoal.inward.z * 50);
+
+    this.drawWireframeBox();
+    for (let g of sim.goals) g.render();
+    for (let s of sim.ships) {
+      if (s === this.focus && firstPerson && !outside) continue;
+      s.render();
+    }
+    for (let b of sim.bodies) b.renderSolid();
+    for (let a of sim.attractors) a.render();
+    if (!sim.gameOver && !outside && this.focus) this.drawReticle(this.focus);
+
+    drawingContext.depthMask(false);
+    noLights();
+    blendMode(ADD);
+    for (let p of sim.particles) p.render();
+    for (let s of sim.ships) for (let p of s.exhaust) p.render();
+    // Ships are tiny, so give every ship a soft team-coloured glow to make it findable.
+    // From outside the box the glow is much bigger.
+    for (let s of sim.ships) {
+      if (s === this.focus && !outside) continue;
+      push();
+      translate(s.pos.x, s.pos.y, s.pos.z);
+      noStroke();
+      fill(s.color[0], s.color[1], s.color[2], 120);
+      sphere(outside ? 9 : 2.5, 8, 6);
+      pop();
+    }
+    blendMode(BLEND);
+
+    // Atmospheres are transparent, so draw them back-to-front
+    let sorted = [...sim.bodies].sort((a, b) => p5.Vector.dist(eye, b.pos) - p5.Vector.dist(eye, a.pos));
+    for (let b of sorted) b.renderAtmosphere();
+    drawingContext.depthMask(true);
+
+    this.drawHUD();
+  }
+
+  // Aiming reticle: a marker at the exact spot the focused ship's next well will
+  // deploy, joined to the ship by a faint guide line.
+  drawReticle(ship) {
+    let stop = ship.predictWellStop(this.sim.boxSize);
+    let ready = this.sim.canFire(ship);
+    let [r, g, b] = ship.color;
+    push();
+    stroke(r, g, b, ready ? 90 : 30);
+    strokeWeight(1);
+    line(ship.pos.x, ship.pos.y, ship.pos.z, stop.x, stop.y, stop.z);
+    translate(stop.x, stop.y, stop.z);
+    noFill();
+    stroke(r, g, b, ready ? 200 : 60);
+    strokeWeight(1.5);
+    rotateX(frameCount * 0.02);
+    rotateY(frameCount * 0.03);
+    box(8);
+    pop();
+  }
+
+  // Faint outline of the play area (p5 draws only the 12 edges of a stroked box)
+  drawWireframeBox() {
+    push();
+    stroke(80, 100, 150, this.mode === 'outside' ? 110 : 60);
+    strokeWeight(1);
+    noFill();
+    box(this.sim.boxSize);
+    pop();
+  }
+
+  // Projects a world point to HUD pixel coordinates (null if behind the camera)
+  projectToScreen(p) {
+    if (!this.camBasis) return null;
+    let { eye, F, R, U } = this.camBasis;
+    let v = p5.Vector.sub(p, eye);
+    let depth = v.dot(F);
+    if (depth <= 0.01) return null;
+    let d = (height / 2) / tan(PI / 6); // matches perspective(PI / 3, ...)
+    return { x: width / 2 + d * v.dot(R) / depth, y: height / 2 + d * v.dot(U) / depth, depth };
+  }
+
+  // ---------- 2D overlay ----------
+  drawHUD() {
+    let sim = this.sim, h = this.hud;
+    h.clear();
+    h.noStroke();
+    h.textFont('sans-serif');
+
+    this.drawShipLabels(h);
+    this.drawGoalMarkers(h);
+    this.drawScoreboard(h);
+    this.drawFocusPanel(h);
+    this.drawControls(h);
+
+    // Floating messages
+    h.textAlign(CENTER, CENTER); h.textStyle(BOLD); h.textSize(24);
+    sim.popups.forEach((p, i) => {
+      let a = 255 * p.life / p.max;
+      h.fill(p.color[0], p.color[1], p.color[2], a);
+      h.text(p.text, width / 2, height * 0.22 + i * 30 - (p.max - p.life) * 0.2);
+    });
+
+    if (debug) this.drawDebug(h);
+    if (sim.gameOver) this.drawResults(h);
+    h.textAlign(LEFT, BASELINE);
+
+    // Draw the HUD as a flat overlay. Depth testing is switched off so 3D objects
+    // close to the camera (like the ship) can't hide the text.
+    push();
+    resetMatrix();
+    camera(0, 0, (height / 2.0) / tan(PI * 30.0 / 180.0), 0, 0, 0, 0, 1, 0);
+    drawingContext.disable(drawingContext.DEPTH_TEST);
+    noLights(); imageMode(CENTER); image(this.hud, 0, 0);
+    drawingContext.enable(drawingContext.DEPTH_TEST);
+    pop();
+  }
+
+  timeString() {
+    let secs = max(0, ceil(this.sim.timeLeft / 60));
+    return `${floor(secs / 60)}:${nf(secs % 60, 2)}`;
+  }
+
+  // Top-left: time, planets left, and one row per team (leader first)
+  drawScoreboard(h) {
+    let sim = this.sim;
+    let secs = ceil(sim.timeLeft / 60);
+    h.textAlign(LEFT, TOP); h.textStyle(BOLD);
+    h.textSize(20); h.fill(secs <= 20 ? color(255, 120, 90) : color(255));
+    h.text(this.timeString(), 20, 16);
+    h.textStyle(NORMAL); h.textSize(13); h.fill(170);
+    h.text(`${sim.bodies.length} planets left`, 80, 21);
+
+    let y = 48;
+    if (sim.teams.length === 1) {
+      h.textStyle(BOLD); h.textSize(20); h.fill(255);
+      h.text(`Sunk: ${sim.score} / ${sim.initialBodies}`, 20, y);
+      return;
+    }
+    for (let team of sim.standings()) {
+      let [r, g, b] = team.color;
+      h.fill(r, g, b); h.rect(20, y + 3, 12, 12, 2);
+      h.textStyle(BOLD); h.textSize(16); h.fill(255);
+      h.text(team.score, 40, y);
+      h.fill(r, g, b); h.text(team.name, 70, y);
+      // members with their skill (0-100) so you can see who the rivals are
+      let members = sim.ships.filter(s => s.team === team.id)
+        .map(s => s.controller instanceof PilotController ? 'You' : `${s.name} ${round(s.controller.skill * 100)}`);
+      h.textStyle(NORMAL); h.textSize(12); h.fill(190);
+      h.text(members.join(' · '), 140, y + 3);
+      y += 22;
+    }
+  }
+
+  // Below the scoreboard: who you are looking at, their wells and status
+  drawFocusPanel(h) {
+    let sim = this.sim, ship = this.focus;
+    let y = sim.teams.length === 1 ? 80 : 56 + sim.teams.length * 22;
+    h.textAlign(LEFT, TOP); h.textSize(13); h.textStyle(NORMAL);
+    if (this.mode === 'outside') {
+      h.fill(200); h.text('Outside view', 20, y);
+      return;
+    }
+    if (!ship) return;
+    let c = ship.controller;
+    let who;
+    if (c instanceof PilotController) who = c.autopilot ? 'You — AUTOPILOT (touch any flight key to take over)' : 'You — manual (B = autopilot)';
+    else who = `Watching ${ship.name} (${sim.teams[ship.team].name}) — skill ${round(c.skill * 100)}`;
+    h.fill(ship.color[0], ship.color[1], ship.color[2]); h.text(who, 20, y);
+
+    // Well charges + cooldown bar for the focused ship
+    let used = sim.attractors.filter(a => a.owner === ship).length;
+    h.fill(180, 230, 255); h.text('Wells', 20, y + 20);
+    for (let i = 0; i < WELL_MAX_ACTIVE; i++) {
+      let free = i < WELL_MAX_ACTIVE - used;
+      h.fill(ship.color[0], ship.color[1], ship.color[2], free ? 255 : 45);
+      h.circle(75 + i * 18, y + 28, 12);
+    }
+    h.fill(ship.color[0], ship.color[1], ship.color[2], 45); h.rect(20, y + 42, 100, 4);
+    h.fill(ship.color[0], ship.color[1], ship.color[2]); h.rect(20, y + 42, 100 * (1 - ship.cooldown / WELL_COOLDOWN), 4);
+    if (ship.boosting) { h.fill(255, 200, 80); h.text('BOOST', 130, y + 36); }
+  }
+
+  // Top-right: controls that apply right now
+  drawControls(h) {
+    let sim = this.sim;
+    let lines = [];
+    if (sim.playerShip) {
+      lines.push('Turn: Arrows   Move: W S A D E Q   Boost: Shift   Fire: Space');
+      lines.push('B: autopilot on/off   F: back to your ship');
+    }
+    lines.push('V: chase / outside view   [ ]: watch another ship');
+    if (this.mode === 'outside') lines.push('Drag: orbit   Scroll: zoom');
+    lines.push('R: restart   Esc: menu');
+    h.textAlign(RIGHT, TOP); h.textSize(13); h.textStyle(NORMAL); h.fill(200);
+    lines.forEach((l, i) => h.text(l, width - 20, 16 + i * 18));
+  }
+
+  // Name tags over ships that are on screen
+  drawShipLabels(h) {
+    h.textAlign(CENTER, BOTTOM); h.textSize(11); h.textStyle(BOLD);
+    for (let s of this.sim.ships) {
+      if (s === this.focus && this.mode === 'chase') continue;
+      let p = this.projectToScreen(s.pos);
+      if (!p || p.x < 0 || p.x > width || p.y < 0 || p.y > height) continue;
+      h.fill(s.color[0], s.color[1], s.color[2], 220);
+      h.text(s.name, p.x, p.y - 10);
+    }
+  }
+
+  // The focused team's goal gets brackets when visible or an edge arrow when not;
+  // other goals get small labels when visible.
+  drawGoalMarkers(h) {
+    let sim = this.sim;
+    let myTeam = this.focus ? this.focus.team : -1;
+    let margin = 40;
+    for (let goal of sim.goals) {
+      let team = sim.teams[goal.team];
+      let [r, g, b] = team.color;
+      let mine = goal.team === myTeam && this.mode === 'chase';
+      let label = sim.teams.length === 1 ? 'GOAL' : (mine ? 'YOUR GOAL' : team.name.toUpperCase());
+      let s = this.projectToScreen(goal.pos);
+      let onScreen = s && s.x > margin && s.x < width - margin && s.y > margin && s.y < height - margin;
+      h.push();
+      if (onScreen) {
+        h.noFill(); h.stroke(r, g, b, mine ? 230 : 150); h.strokeWeight(2);
+        let k = mine ? 16 : 11;
+        for (let c = 0; c < 4; c++) { // four corner brackets
+          let sx = c % 2 ? 1 : -1, sy = c < 2 ? 1 : -1;
+          h.line(s.x + sx * k, s.y + sy * k, s.x + sx * (k - 6), s.y + sy * k);
+          h.line(s.x + sx * k, s.y + sy * k, s.x + sx * k, s.y + sy * (k - 6));
+        }
+        h.noStroke(); h.fill(r, g, b, mine ? 255 : 170); h.textAlign(CENTER, TOP); h.textSize(12);
+        h.text(label, s.x, s.y + k + 4);
+      } else if (mine && this.camBasis) {
+        // Direction of the goal in screen space (works even when it is behind us)
+        let { eye, R, U } = this.camBasis;
+        let v = p5.Vector.sub(goal.pos, eye);
+        let ang = atan2(v.dot(U), v.dot(R));
+        let rx = width / 2 - margin, ry = height / 2 - margin;
+        let t = min(rx / max(abs(cos(ang)), 1e-6), ry / max(abs(sin(ang)), 1e-6));
+        h.translate(width / 2 + cos(ang) * t, height / 2 + sin(ang) * t);
+        h.noStroke(); h.fill(r, g, b, 230);
+        h.rotate(ang); h.triangle(12, 0, -8, -8, -8, 8); h.rotate(-ang);
+        h.textAlign(CENTER, CENTER); h.textSize(11);
+        h.text(label, -cos(ang) * 26, -sin(ang) * 26);
+      }
+      h.pop();
+    }
+  }
+
+  drawResults(h) {
+    let sim = this.sim;
+    h.fill(0, 0, 0, 170); h.rect(0, 0, width, height);
+    h.textAlign(CENTER, CENTER); h.textStyle(BOLD); h.fill(255);
+    let cy = height / 2;
+    if (sim.teams.length === 1) {
+      h.textSize(48);
+      h.text(sim.bodies.length === 0 ? 'System cleared!' : "Time's up!", width / 2, cy - 50);
+      h.textSize(28);
+      h.text(`${sim.playerShip ? 'You' : sim.ships[0].name} sank ${sim.score} planet${sim.score === 1 ? '' : 's'}`, width / 2, cy + 10);
+    } else {
+      let order = sim.standings();
+      let winners = order.filter(t => t.score === order[0].score);
+      h.textSize(44);
+      h.fill(winners.length > 1 ? color(255) : color(...winners[0].color));
+      h.text(winners.length > 1 ? "It's a tie!" : `${winners[0].name} wins!`, width / 2, cy - 40 - order.length * 14);
+      h.textSize(20);
+      order.forEach((t, i) => {
+        h.fill(...t.color);
+        h.text(`${i + 1}.  ${t.name}  —  ${t.score}`, width / 2, cy + 5 + (i - order.length / 2) * 28 + order.length * 4);
+      });
+      cy += order.length * 14;
+    }
+    h.textStyle(NORMAL); h.textSize(17); h.fill(200);
+    h.text('R: play again   Esc: menu   V / [ ]: look around', width / 2, cy + 70);
+  }
+
+  drawDebug(h) {
+    let sim = this.sim;
+    let totKE = 0, totPE = 0;
+    for (let i = 0; i < sim.bodies.length; i++) {
+      let bi = sim.bodies[i];
+      totKE += 0.5 * bi.mass * bi.vel.magSq();
+      for (let j = i + 1; j < sim.bodies.length; j++) {
+        let bj = sim.bodies[j];
+        totPE += -(sim.G * bi.mass * bj.mass) / max(10, p5.Vector.dist(bi.pos, bj.pos));
+      }
+    }
+    h.textAlign(LEFT, TOP); h.textStyle(NORMAL); h.textSize(13); h.fill(255, 255, 150);
+    h.text(`[debug] fps ${frameRate().toFixed(0)}  KE ${totKE.toFixed(0)}  PE ${totPE.toFixed(0)}  E ${(totKE + totPE).toFixed(0)}`, 20, height - 40);
+    h.text(`ships ${sim.ships.length}  wells ${sim.attractors.length}  craters ${num_craters}  particles ${sim.particles.length}`, 20, height - 22);
+  }
+}

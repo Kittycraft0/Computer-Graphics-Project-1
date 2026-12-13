@@ -43,3 +43,28 @@ DreamerV3 needs a CUDA GPU and millions of environment steps. This laptop (Frame
 - Crater textures redraw every 4th frame instead of every frame. Profiling showed this was the biggest per-frame cost.
 
 The skilled bot has perfect information, so ~13 is roughly a ceiling. Expect a human to score less, especially at first.
+
+---
+
+## Multiplayer version (code7)
+
+code7 adds free-for-all and team modes: up to 6 teams, one goal per wall, up to 6 ships per team. Bots use the same strategy as the skilled playtest bot (ported into `code/code7/ai.js`), with a **skill** level from 0 to 1. Run `node league.js ../code/code7 8` to reproduce.
+
+### Making skill matter
+The first version of the bot AI had skill ranges that were too narrow. In a 4-ship free-for-all, a skill-20 bot scored about the same as a skill-100 bot (5.0 vs 5.8). Two changes fixed the ordering:
+1. **Wider skill effects.** Low skill now means slow reactions (steering updated every 10 frames instead of every frame), up to 160 units of aim error, sloppy firing, long pauses, and frequent 1–4 s lapses.
+2. **Avoiding tug-of-war.** A diagnostic showed a lone skill-100 bot sinks 10–19 planets, but only 3–10 when three other bots' wells keep pulling its planets away. Skilled bots now avoid planets an opponent is chasing or that sit near an opponent's well.
+
+| Test (3-minute rounds) | skill 20 | skill 50 | skill 80 | skill 100 |
+|---|---|---|---|---|
+| Solo autopilot (6 worlds) | 4.7 | 7.8 | 9.8 | 15.7 |
+| 4-ship free-for-all, same world (8 worlds) | 3.4 | 5.1 | 5.4 | 5.5 |
+
+Solo scores scale cleanly with skill. In free-for-all the stragglers clearly lose, but the top three bunch up, because mutual interference caps everyone's score. That's close to how a Mario Kart field feels: a tight front pack and stragglers behind.
+
+### Skill spreads
+- **Mario Kart Wii style:** one "rival" at base + 0.2 (two rivals with 5+ bots), a pack spreading from base + 0.05 down to base − 0.25, and small random noise. Shuffled across teams.
+- **Difficulty base:** 50cc = 0.30, 100cc = 0.55, 150cc = 0.78.
+- **Rubber-banding (optional):** a trailing team's bots get up to +0.25 skill, and a clear leader eases off.
+
+These are a feel-based imitation of MKWii CPUs, not data taken from the game.
