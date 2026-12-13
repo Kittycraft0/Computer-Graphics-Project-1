@@ -16,6 +16,7 @@ class View {
     this.orbit = { theta: 0.7, phi: 1.15, radius: 2100, idle: 0 };
     this.hud = createGraphics(windowWidth, windowHeight);
     this.camBasis = null; // camera vectors saved each frame for projecting 3D points onto the HUD
+    this.showPlans = false; // P key: draw the bots' predicted paths and planned wells
   }
 
   resize() {
@@ -118,6 +119,7 @@ class View {
     for (let b of sim.bodies) b.renderSolid();
     for (let a of sim.attractors) a.render();
     if (!sim.gameOver && !outside && this.focus) this.drawReticle(this.focus);
+    if (this.showPlans) this.drawPlans(outside);
 
     drawingContext.depthMask(false);
     noLights();
@@ -163,6 +165,44 @@ class View {
     rotateY(frameCount * 0.03);
     box(8);
     pop();
+  }
+
+  // The plan a bot is following (from planner.js), or null
+  planOf(ship) {
+    let c = ship.controller;
+    if (c instanceof BotController) return c.plan;
+    if (c instanceof PilotController && c.autopilot) return c.bot.plan;
+    return null;
+  }
+
+  // INTERACTION (P key): show what the AI is thinking - the planet path its physics
+  // prediction expects, and the point where it wants its gravity well. Bright = the plan
+  // predicts a goal; dim = best effort without a predicted goal.
+  drawPlans(outside) {
+    let ships = outside ? this.sim.ships : [this.focus];
+    for (let ship of ships) {
+      let plan = ship && this.planOf(ship);
+      if (!plan || !this.sim.bodies.includes(plan.target)) continue;
+      let [r, g, b] = ship.color;
+      let a = plan.willScore ? 200 : 70;
+      push();
+      noFill();
+      stroke(r, g, b, a);
+      strokeWeight(1.5);
+      // predicted path of the target planet
+      for (let i = 1; i < plan.path.length; i++) {
+        let p0 = plan.path[i - 1], p1 = plan.path[i];
+        line(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
+      }
+      // planned well position, linked to the planet it is meant to move
+      stroke(r, g, b, a * 0.5);
+      line(plan.target.pos.x, plan.target.pos.y, plan.target.pos.z, plan.W.x, plan.W.y, plan.W.z);
+      translate(plan.W.x, plan.W.y, plan.W.z);
+      stroke(r, g, b, a);
+      rotateY(frameCount * 0.04);
+      sphere(7, 4, 2);
+      pop();
+    }
   }
 
   // Faint outline of the play area (p5 draws only the 12 edges of a stroked box)
@@ -273,6 +313,14 @@ class View {
     if (c instanceof PilotController) who = c.autopilot ? 'You — AUTOPILOT (touch any flight key to take over)' : 'You — manual (B = autopilot)';
     else who = `Watching ${ship.name} (${sim.teams[ship.team].name}) — skill ${round(c.skill * 100)}`;
     h.fill(ship.color[0], ship.color[1], ship.color[2]); h.text(who, 20, y);
+    // What the AI's physics prediction expects from its current plan
+    let plan = this.planOf(ship);
+    if (plan && sim.bodies.includes(plan.target)) {
+      h.fill(190);
+      h.text(plan.willScore
+        ? `Plan: ${sim.typeName(plan.target)} -> goal in ~${(plan.targetFrame / 60).toFixed(1)} s`
+        : `Plan: nudging a ${sim.typeName(plan.target).toLowerCase()} toward the goal`, 20, y + 54);
+    }
 
     // Well charges + cooldown bar for the focused ship
     let used = sim.attractors.filter(a => a.owner === ship).length;
@@ -295,7 +343,7 @@ class View {
       lines.push('Turn: Arrows   Move: W S A D E Q   Boost: Shift   Fire: Space');
       lines.push('B: autopilot on/off   F: back to your ship');
     }
-    lines.push('V: chase / outside view   [ ]: watch another ship');
+    lines.push('V: chase / outside view   [ ]: watch another ship   P: show AI plans');
     if (this.mode === 'outside') lines.push('Drag: orbit   Scroll: zoom');
     lines.push('R: restart   Esc: menu');
     h.textAlign(RIGHT, TOP); h.textSize(13); h.textStyle(NORMAL); h.fill(200);

@@ -132,8 +132,8 @@ function loadGame(codeDir, seed = 1) {
   for (const k of ['RGB', 'HSB', 'ADD', 'BLEND', 'CENTER', 'LEFT', 'RIGHT', 'TOP', 'BOTTOM', 'BASELINE', 'BOLD',
     'NORMAL', 'CLOSE', 'WEBGL', 'SCREEN']) g[k] = k;
 
-  // ai.js only exists from code7 on (multiplayer bots)
-  const files = ['entities.js', 'ai.js', 'simulation.js'].filter(f => fs.existsSync(path.join(codeDir, f)));
+  // planner.js / ai.js only exist from code7 on (multiplayer bots)
+  const files = ['entities.js', 'planner.js', 'ai.js', 'simulation.js'].filter(f => fs.existsSync(path.join(codeDir, f)));
   // Run as one script so top-level classes/consts share a scope; expose sim factory.
   const src = files.map(f => fs.readFileSync(path.join(codeDir, f), 'utf8')).join('\n;\n') +
     '\n;globalThis.__Simulation = Simulation; globalThis.__exports = { Quaternion, PLAYER_SCALE }; CelestialBody.prototype.drawJaggedShape = function(){}; CelestialBody.prototype.generateBaseTexture = function(){ this.sunHue = 0; this.sunSat = 0; };' +

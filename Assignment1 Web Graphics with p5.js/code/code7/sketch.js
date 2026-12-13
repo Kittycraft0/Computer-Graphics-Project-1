@@ -56,6 +56,8 @@ function keyPressed() {
   if (key === ']' || keyCode === TAB) view.cycleFocus(1);
   if (key === '[') view.cycleFocus(-1);
   if (key === 'f' || key === 'F') view.focusPlayer();
+  // INTERACTION: P shows what the bots are planning (predicted planet paths + well points)
+  if (key === 'p' || key === 'P') view.showPlans = !view.showPlans;
   // INTERACTION: R starts a fresh round with the same settings
   if (key === 'r' || key === 'R') startGame(lastConfig);
   if (keyCode === ESCAPE) Menu.show(true);

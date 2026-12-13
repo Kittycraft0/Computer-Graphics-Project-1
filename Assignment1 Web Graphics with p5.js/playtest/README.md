@@ -68,3 +68,28 @@ Solo scores scale cleanly with skill. In free-for-all the stragglers clearly los
 - **Rubber-banding (optional):** a trailing team's bots get up to +0.25 skill, and a clear leader eases off.
 
 These are a feel-based imitation of MKWii CPUs, not data taken from the game.
+
+---
+
+## Physics-predictive AI (code7, `planner.js`)
+
+Section 4 of `league.js` measured how often the old bots' captures were **intended**: the scoring team had fired a well at that exact planet within the previous 8 s. Only **14–23%** were. Most of the old bots' points were side effects and luck. The bots now plan every shot:
+
+1. **Snapshot:** the target planet, its nearest neighbours, the strongest gravity sources, every existing or in-flight well (deploy point and time predicted), and every goal's pull and capture zone.
+2. **Predict:** integrate that snapshot forward up to 6 s with the game's own physics (semi-implicit Euler, softening, wall bounces, capture test). Other planets move in straight lines, an approximation that keeps the cost low.
+3. **Model timing:** before the well deploys, the ship has to fly into range, turn, and wait for its cooldown and a free well slot, and the well coasts about 44 frames. The planet keeps moving during all of that.
+4. **Optimise:** the cross-entropy method searches over 3D well positions. It is seeded with the old heuristic point, the goal mouth, the needed velocity change, and a "fire right now" point on the sphere of spots the ship can currently reach.
+5. **Score:** captures into my goal (sooner is better), minus captures handed to rivals. A plan's value is its gain over a "do nothing" baseline.
+6. **Verify before firing:** one more prediction using the exact spot and time where this shot's well will land.
+
+Skill sets the thinking budget (gravity sources modelled 1→8, look-ahead 200→360 frames, planets compared 1→4, optimiser samples). Press **P** in game to see each bot's predicted planet path and planned well point.
+
+| 3-minute rounds | Old AI captures/world | Intended | Planner AI captures/world | Intended | Plan accuracy* |
+|---|---|---|---|---|---|
+| Solo, skill 100 | 14.0 | 23% | **29.0** | **57%** | 83% |
+| Solo, skill 50 | 5.3 | 14% | **16.7** | **38%** | 76% |
+| FFA, 4 bots (100cc MKWii spread) | 18.3 | 19% | **27.7** | **58%** | 74% |
+
+\*Of the shots where the planner predicted "this planet will go into our goal", the share that did within the predicted time + 2 s. Before verify-before-fire this was 56% (solo) and 48% (FFA). The remaining misses come from the simplifications: straight-line motion for other planets, no planet–planet collisions in the prediction, and other bots acting afterward.
+
+Performance: the first version took 249 ms per plan. Rewriting the rollout as flat typed-array loops with 2-frame steps, and keeping globals out of the inner loop, brought that to about 12 ms in a browser. At most one bot plans per frame.

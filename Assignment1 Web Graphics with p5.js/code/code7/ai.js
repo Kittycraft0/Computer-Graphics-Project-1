@@ -7,8 +7,8 @@
 //   HumanController  - reads the keyboard
 //   BotController    - computer pilot with a skill level from 0 (hopeless) to 1 (expert)
 //   PilotController  - the player's own ship: autopilot that you can take over at any time
-// The bot logic is a port of the "skilled" bot from /playtest/bots.js, with skill
-// controlling how fast, accurate, and attentive it is.
+// Bots plan their shots with physics prediction + optimisation (planner.js); skill
+// controls how hard they think and how well they execute.
 
 // Base bot skill for each difficulty, named after Mario Kart engine classes
 var BOT_DIFFICULTIES = { '50cc': 0.3, '100cc': 0.55, '150cc': 0.78 };
@@ -106,30 +106,36 @@ class PilotController {
 }
 
 // ---------- Computer pilot ----------
-// Strategy (same as the playtest bot): pick a planet that is cheap to score, work out a
-// point just past it on the planet->goal line, fly to where a well fired at that point
-// would stop exactly there, aim, and fire. The planet then falls through the well and
-// keeps going toward the goal.
+// The bot asks ShotPlanner (planner.js) for a plan: which planet, and the exact point W
+// where a gravity well should deploy so that the physics carries that planet into this
+// team's goal. It then flies to a firing position one well-range from W, aims, and fires
+// once the ship's own predicted well stop (the reticle) lands on W. It re-plans regularly
+// and right after every shot, since the world has changed.
 //
-// How skill changes the bot (s = 0 .. 1). The ranges were widened after the league
-// test in /playtest showed that narrower ones let luck outweigh skill:
-//   - reaction time: steering is only updated every 10 -> 1 frames
-//   - top speed while positioning      0.7 -> 3.0
-//   - aim error added to the well point 160 -> 5 units
-//   - how close the reticle must be before firing  140 -> 30 units
-//   - pause after each shot             240 -> 5 frames
-//   - chance to pick a worse planet, and to "zone out" for 1-4 s, both shrink with skill
+// Skill (s = 0 .. 1) affects both THINKING and EXECUTION:
+//   thinking  - planning budget in ShotPlanner (gravity sources modelled 1 -> 8, neighbours
+//               tracked 0 -> 2, look-ahead 200 -> 360 frames, planets compared 1 -> 4,
+//               optimiser samples/iterations), and re-planning every 90 -> 30 frames
+//   execution - reaction time (steering updated every 10 -> 1 frames), top speed 0.7 -> 3.0,
+//               aim error 160 -> 5 units, firing tolerance 140 -> 30 units, pause after a shot
+//               240 -> 5 frames, and the odd 1-4 s lapse of attention; above 0.4 every shot is
+//               double-checked with ShotPlanner.verifyShot() before it is fired
 class BotController {
   constructor(skill) {
     this.skill = skill;
-    this.target = null;
-    this.retarget = 0;
-    this.pause = floor(random(30, 90)); // stagger the first shots
+    this.plan = null;          // current plan from ShotPlanner
+    this.planTimer = floor(random(0, 20)); // stagger first plans between bots
+    this.pause = floor(random(30, 90));    // stagger the first shots
     this.lapse = 0;
     this.aimOffset = createVector(0, 0, 0);
     this.held = emptyInput(); // last steering decision, repeated between "reactions"
     this.reactTimer = 0;
+    this.lastShot = null;     // { target, willScore, eta, time } - used by the playtest metrics
+    this.verifyTimer = 0;     // frames until the next verify-before-fire check is allowed
   }
+
+  // Teammates and the HUD read this to know what the bot is working on
+  get target() { return this.plan ? this.plan.target : null; }
 
   // Rubber-banding (optional, like Mario Kart CPUs): trailing teams play a bit better,
   // a team that is clearly in front eases off.
@@ -144,36 +150,6 @@ class BotController {
     return constrain(this.skill + adj, 0.05, 1);
   }
 
-  chooseTarget(sim, ship, s) {
-    let goal = sim.goals[ship.team];
-    // Teammates spread out: skip planets a teammate is already working on
-    let taken = new Set(sim.ships
-      .filter(o => o !== ship && o.team === ship.team && o.controller && o.controller.target)
-      .map(o => o.controller.target));
-    let options = sim.bodies.filter(b => !taken.has(b));
-    if (options.length === 0) options = sim.bodies.slice();
-    if (options.length === 0) { this.target = null; return; }
-    // Contested planets: an opponent is going after it, or an opponent's well is nearby.
-    // Skilled bots avoid these tug-of-wars; weak bots barely notice them.
-    let enemyTargets = new Set(sim.ships
-      .filter(o => o.team !== ship.team && o.controller && o.controller.target)
-      .map(o => o.controller.target));
-    let enemyWells = sim.attractors.filter(a => a.owner && a.owner.team !== ship.team);
-    let cost = (b) => {
-      let c = b.pos.dist(goal.pos) + 0.3 * b.pos.dist(ship.pos);
-      if (enemyTargets.has(b)) c += 350 * s;
-      if (enemyWells.some(a => a.pos.dist(b.pos) < 250)) c += 250 * s;
-      return c;
-    };
-    let costs = new Map(options.map(b => [b, cost(b)]));
-    options.sort((a, b) => costs.get(a) - costs.get(b));
-    // Skewed pick: experts nearly always take the best option, beginners often don't
-    let idx = floor(pow(random(), 1 + 6 * s) * min(options.length, 10));
-    this.target = options[idx];
-    this.retarget = floor(lerp(400, 120, s)); // skilled bots re-think more often
-    this.newAimError(s);
-  }
-
   newAimError(s) {
     this.aimOffset = p5.Vector.random3D().mult(random(0, lerp(160, 5, s)));
   }
@@ -186,15 +162,19 @@ class BotController {
     if (this.lapse > 0) { this.lapse--; return input; }
     if (random() < (1 - s) * 0.004) { this.lapse = floor(random(60, 240)); return input; }
 
-    if (!this.target || !sim.bodies.includes(this.target) || --this.retarget <= 0) {
-      this.chooseTarget(sim, ship, s);
+    // Re-plan when needed. Planning is the expensive part, so at most one bot plans per
+    // frame (BotController.planFrame); the others keep following their current plan.
+    let stale = !this.plan || !sim.bodies.includes(this.plan.target) || --this.planTimer <= 0;
+    if (stale && BotController.planFrame !== sim.timeLeft) {
+      BotController.planFrame = sim.timeLeft;
+      this.plan = ShotPlanner.plan(sim, ship, s, this.plan);
+      this.planTimer = round(lerp(90, 30, s));
+      this.newAimError(s);
     }
-    if (!this.target) return input;
+    if (!this.plan || !sim.bodies.includes(this.plan.target)) return input;
 
-    // Where we want the well: just past the planet on the way to our goal (kept inside the box)
-    let goal = sim.goals[ship.team];
-    let toGoal = p5.Vector.sub(goal.pos, this.target.pos).normalize();
-    let wellPoint = this.target.pos.copy().add(toGoal.mult(this.target.r + 80)).add(this.aimOffset);
+    // The planned well point, plus this bot's aiming error
+    let wellPoint = createVector(this.plan.W.x, this.plan.W.y, this.plan.W.z).add(this.aimOffset);
     let lim = sim.boxSize / 2 - 5;
     wellPoint.set(constrain(wellPoint.x, -lim, lim), constrain(wellPoint.y, -lim, lim), constrain(wellPoint.z, -lim, lim));
 
@@ -218,13 +198,30 @@ class BotController {
       input.boost = sim.bodies.some(b => b.pos.dist(ship.pos) - b.r < 15);
     }
 
+    // Fire when the reticle sits on the planned point - but only if the plan predicts the
+    // shot actually helps (positive gain over doing nothing)
     if (this.pause > 0) this.pause--;
-    else if (ship.predictWellStop(sim.boxSize).dist(wellPoint) < lerp(140, 30, s) && sim.canFire(ship)) {
+    if (this.verifyTimer > 0) this.verifyTimer--;
+    if (this.readyToFire(sim, ship, wellPoint, s)) {
       input.fire = true;
       this.pause = floor(lerp(240, 5, s));
-      this.newAimError(s);
+      this.lastShot = { target: this.plan.target, willScore: this.plan.willScore, eta: this.plan.targetFrame, time: sim.timeLeft };
+      this.planTimer = 1; // the world just changed - re-plan next frame
     }
     return input;
+  }
+
+  // Fire only when: not pausing, a well is available, the plan beats doing nothing, and the
+  // reticle (predicted well stop) is within this bot's tolerance of the planned point.
+  // Skilled bots (s > 0.4) then double-check the exact shot with one more physics
+  // prediction (ShotPlanner.verifyShot), at most every 4 frames because it costs time.
+  readyToFire(sim, ship, wellPoint, s) {
+    if (this.pause > 0 || this.plan.gain <= 0 || !sim.canFire(ship)) return false;
+    if (ship.predictWellStop(sim.boxSize).dist(wellPoint) >= lerp(140, 30, s)) return false;
+    if (s <= 0.4) return true;
+    if (this.verifyTimer > 0) return false;
+    this.verifyTimer = 4;
+    return ShotPlanner.verifyShot(sim, ship, this.plan);
   }
 
   // World vector -> ship's local frame
