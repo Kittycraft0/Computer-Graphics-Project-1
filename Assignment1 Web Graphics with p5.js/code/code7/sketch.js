@@ -1,7 +1,18 @@
-// 12/13/2026
-// Gravity Well - Main Entry Point
+// 12/13/2026 (12/14/2026: T key for orbit trails)
+// ==========================================
+// GRAVITY WELL - main entry point (p5.js)
+// ==========================================
 // Creates the simulation + view, forwards p5's draw loop, keyboard and mouse to them,
 // and opens the start menu (menu.js).
+//
+// Files (loaded in this order by index.html):
+//   entities.js   - the objects: ships, planets, goals, gravity wells, particles
+//   planner.js    - the bots' physics-predicting shot planner
+//   ai.js         - controllers: keyboard, bots with skill levels, autopilot
+//   simulation.js - the world: N-body physics, collisions, scoring, round timer
+//   view.js       - cameras, drawing and the HUD
+//   menu.js       - the start / pause menu
+//   sketch.js     - this file: p5's setup()/draw() and all key and mouse input
 
 let sim = null;     // the world (simulation.js)
 let view = null;    // cameras + HUD (view.js)
@@ -58,6 +69,8 @@ function keyPressed() {
   if (key === 'f' || key === 'F') view.focusPlayer();
   // INTERACTION: P shows what the bots are planning (predicted planet paths + well points)
   if (key === 'p' || key === 'P') view.showPlans = !view.showPlans;
+  // INTERACTION: T shows / hides the orbit trails behind every planet
+  if (key === 't' || key === 'T') view.toggleTrails();
   // INTERACTION: R starts a fresh round with the same settings
   if (key === 'r' || key === 'R') startGame(lastConfig);
   if (keyCode === ESCAPE) Menu.show(true);

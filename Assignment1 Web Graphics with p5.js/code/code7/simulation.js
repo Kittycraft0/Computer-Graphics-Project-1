@@ -182,12 +182,13 @@ class Simulation {
       ship.update(this.boxSize);
     }
 
+    // Particles: age them, drop dead ones, and cap the total (oldest go first)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       this.particles[i].update();
-      if (this.particles[i].isDead) this.particles.splice(i, 1);
+      if (this.particles[i].life <= 0) this.particles.splice(i, 1);
     }
-    if (this.particles.length > 150) {
-        this.particles.splice(0, this.particles.length - 150);
+    if (this.particles.length > 200) {
+        this.particles.splice(0, this.particles.length - 200);
     }
 
     // INTERACTION: deployed gravity wells pull every planet and every ship
@@ -227,6 +228,7 @@ class Simulation {
         let team = this.teams[goal.team];
         team.score++;
         goal.flash = 1;
+        this.captureBurst(b, goal, team.color);
         let what = this.typeName(b);
         this.popup(this.teams.length === 1 ? `${what} sunk!` : `${team.name} scores! (${what})`, team.color);
         this.shake = min(this.shake + 5, 15);
@@ -270,6 +272,8 @@ class Simulation {
     ship.applyForce(sforce.copy().mult(-1));
   }
 
+  // Planet vs planet: Newtonian gravity both ways, then (if overlapping) push apart and
+  // apply a perfectly elastic collision impulse along the line between the centres.
   planetPlanetInteraction(b1, b2) {
     let distVec = p5.Vector.sub(b2.pos, b1.pos);
     let distSq = distVec.magSq();
@@ -316,6 +320,17 @@ class Simulation {
     }
   }
 
+  // A captured planet bursts into team-coloured sparks that spray back out of the goal
+  // (in a cone around the wall's inward direction), so captures are easy to spot from anywhere.
+  captureBurst(b, goal, color) {
+    let count = constrain(floor(b.r), 12, 40);
+    for (let k = 0; k < count; k++) {
+      let v = p5.Vector.random3D().mult(random(1, 3)).add(goal.inward.copy().mult(random(1, 5)));
+      this.particles.push(new Particle(b.pos.x, b.pos.y, b.pos.z, v, color, random(40, 80), random(2, 5)));
+    }
+  }
+
+  // Friendly name for popups and the HUD ("Mars planet", "Gas giant", ...)
   typeName(b) {
     if (b.type === 'sun') return 'Star';
     if (b.type === 'gas_giant') return 'Gas giant';

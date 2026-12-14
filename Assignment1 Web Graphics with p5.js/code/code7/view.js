@@ -1,4 +1,4 @@
-// 12/13/2026
+// 12/13/2026 (starfield + orbit trails 12/14/2026)
 // ==========================================
 // VIEW: cameras, 3D scene drawing and the HUD
 // ==========================================
@@ -7,6 +7,15 @@
 //   'outside' - the old "look in from outside the box" orbit view: drag to orbit, scroll to zoom,
 //               slowly auto-rotates when you leave the mouse alone
 // Keeping drawing here means simulation.js only deals with physics and rules.
+//
+// Draw order each frame (it matters for transparency in WebGL):
+//   1. sky sphere (no depth writes, so it is always "behind everything")
+//   2. solid objects with lighting: box edges, goals, ships, planets, wells, reticle, AI plans
+//   3. glowing things with additive blending and no depth writes: trails, particles, ship glows
+//   4. transparent atmospheres, sorted far -> near
+//   5. the 2D HUD on top
+
+var SKY_RADIUS = 9000; // must stay inside the camera's far plane (12000)
 
 class View {
   constructor(sim) {
@@ -17,6 +26,108 @@ class View {
     this.hud = createGraphics(windowWidth, windowHeight);
     this.camBasis = null; // camera vectors saved each frame for projecting 3D points onto the HUD
     this.showPlans = false; // P key: draw the bots' predicted paths and planned wells
+    this.showTrails = View.trailsOn; // T key: orbit trails (remembered between rounds)
+    if (!View.sky) View.sky = View.buildSky(); // built once, reused by every game
+  }
+
+  // ---------- Background sky ----------
+  // Paints an equirectangular (longitude x latitude) image of a faint nebula and ~2500
+  // stars, then wraps it on a huge sphere around the camera.
+  //  - The nebula is 3D Perlin noise sampled at each pixel's direction on the unit sphere,
+  //    so the image has no seam where its left and right edges meet. It is computed at low
+  //    resolution and scaled up, which smooths it for free.
+  //  - Stars are placed uniformly on the sphere (cos(latitude) uniform), and stretched
+  //    sideways near the poles to undo the squeeze the sphere mapping applies there.
+  // It is converted to a p5.Image at the end: p5 re-uploads a p5.Graphics texture to the
+  // GPU every frame, but uploads an Image only once.
+  static buildSky() {
+    // 4096 px around: the 60-degree view shows ~1/6 of that across the screen, so a
+    // texel stays close to a screen pixel and stars stay sharp points
+    let W = 4096, H = 2048;
+    let g = createGraphics(W, H);
+    g.pixelDensity(1);
+    g.background(2, 3, 9);
+
+    let NW = 256, NH = 128;
+    let n = createGraphics(NW, NH);
+    n.pixelDensity(1);
+    n.loadPixels();
+    for (let y = 0; y < NH; y++) {
+      let lat = (y + 0.5) / NH * PI;
+      for (let x = 0; x < NW; x++) {
+        let lon = (x + 0.5) / NW * TWO_PI;
+        let dx = sin(lat) * cos(lon), dy = cos(lat), dz = sin(lat) * sin(lon);
+        let a = pow(noise(dx * 1.6 + 10, dy * 1.6 + 20, dz * 1.6 + 30), 3);  // violet clouds
+        let b = pow(noise(dx * 2.4 + 50, dy * 2.4 + 60, dz * 2.4 + 70), 4);  // teal wisps
+        let i = 4 * (y * NW + x);
+        n.pixels[i] = 2 + 150 * a + 20 * b;
+        n.pixels[i + 1] = 3 + 40 * a + 110 * b;
+        n.pixels[i + 2] = 9 + 210 * a + 140 * b;
+        n.pixels[i + 3] = 255;
+      }
+    }
+    n.updatePixels();
+    g.image(n, 0, 0, W, H);
+    n.remove();
+
+    g.noStroke();
+    for (let i = 0; i < 4000; i++) {
+      let lon = random(TWO_PI), lat = acos(random(-1, 1));
+      let x = lon / TWO_PI * W, y = lat / PI * H;
+      let size = 1 + pow(random(), 8) * 2.5;          // mostly tiny, a few bright ones
+      let stretch = 1 / max(sin(lat), 0.08);
+      let tint = random();                            // a few warm and cool stars among white
+      let c = tint < 0.15 ? [255, 210, 170] : tint < 0.3 ? [180, 200, 255] : [235, 235, 255];
+      let bright = random(90, 255);
+      if (size > 2.6) {                               // faint halo around the very brightest
+        g.fill(c[0], c[1], c[2], 22);
+        g.ellipse(x, y, size * 2.5 * stretch, size * 2.5);
+      }
+      g.fill(c[0], c[1], c[2], bright);
+      g.ellipse(x, y, size * stretch, size);
+    }
+    let img = g.get();
+    g.remove();
+    return img;
+  }
+
+  // The sky sphere is centred on the camera, so it never gets closer: it looks
+  // infinitely far away and only turns when the camera turns.
+  drawSky(eye) {
+    push();
+    translate(eye.x, eye.y, eye.z);
+    noStroke();
+    texture(View.sky);
+    drawingContext.depthMask(false);
+    sphere(SKY_RADIUS, 48, 24);
+    drawingContext.depthMask(true);
+    pop();
+  }
+
+  // Fading line behind every body showing where it has been: drawn in three pieces,
+  // oldest the faintest. Additive blending makes crossing trails glow.
+  drawTrails() {
+    noFill();
+    strokeWeight(this.mode === 'outside' ? 1.5 : 1);
+    for (let b of this.sim.bodies) {
+      let t = b.trail, n = t.length;
+      if (n < 4) continue;
+      let [r, g, bl] = b.trailColor;
+      let cuts = [0, floor(n / 3), floor(2 * n / 3), n - 1];
+      let alphas = [18, 40, 75];
+      for (let s = 0; s < 3; s++) {
+        stroke(r, g, bl, alphas[s]);
+        beginShape();
+        for (let i = cuts[s]; i <= cuts[s + 1]; i++) vertex(t[i][0], t[i][1], t[i][2]);
+        if (s === 2) vertex(b.pos.x, b.pos.y, b.pos.z); // join the trail to the body
+        endShape();
+      }
+    }
+  }
+
+  // INTERACTION: T key
+  toggleTrails() {
+    this.showTrails = View.trailsOn = !this.showTrails;
   }
 
   resize() {
@@ -94,6 +205,9 @@ class View {
     let eye = this.placeCamera();
     let outside = this.mode === 'outside';
 
+    // Sky first, before any light is set, so it is drawn unlit at full brightness
+    this.drawSky(eye);
+
     ambientLight(outside ? 45 : 25);
     let lightCount = 0;
     for (let b of sim.bodies) {
@@ -124,6 +238,7 @@ class View {
     drawingContext.depthMask(false);
     noLights();
     blendMode(ADD);
+    if (this.showTrails) this.drawTrails();
     for (let p of sim.particles) p.render();
     for (let s of sim.ships) for (let p of s.exhaust) p.render();
     // Ships are tiny, so give every ship a soft team-coloured glow to make it findable.
@@ -343,7 +458,8 @@ class View {
       lines.push('Turn: Arrows   Move: W S A D E Q   Boost: Shift   Fire: Space');
       lines.push('B: autopilot on/off   F: back to your ship');
     }
-    lines.push('V: chase / outside view   [ ]: watch another ship   P: show AI plans');
+    lines.push('V: chase / outside view   [ ]: watch another ship');
+    lines.push('P: show AI plans   T: orbit trails');
     if (this.mode === 'outside') lines.push('Drag: orbit   Scroll: zoom');
     lines.push('R: restart   Esc: menu');
     h.textAlign(RIGHT, TOP); h.textSize(13); h.textStyle(NORMAL); h.fill(200);
@@ -430,6 +546,8 @@ class View {
     h.text('R: play again   Esc: menu   V / [ ]: look around', width / 2, cy + 70);
   }
 
+  // Console `debug = true`: frame rate, total energy (kinetic + softened potential)
+  // and object counts
   drawDebug(h) {
     let sim = this.sim;
     let totKE = 0, totPE = 0;
@@ -446,3 +564,7 @@ class View {
     h.text(`ships ${sim.ships.length}  wells ${sim.attractors.length}  craters ${num_craters}  particles ${sim.particles.length}`, 20, height - 22);
   }
 }
+
+// Settings shared by every View (they survive pressing R / starting a new round)
+View.sky = null;       // the sky image, built the first time a View is made
+View.trailsOn = true;  // orbit trails start on

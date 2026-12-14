@@ -1,9 +1,30 @@
-// 9/18/2026 (multiplayer update 12/12/2026)
+// 9/18/2026 (multiplayer update 12/12/2026, final polish 12/14/2026)
+// ==========================================
+// ENTITIES: everything that exists in the world
+// ==========================================
+//   Quaternion      - rotation maths for the ship (no gimbal lock)
+//   Entity          - base class: position, velocity, acceleration, mass
+//   Ship            - a player or bot ship (flight model, firing, thruster exhaust)
+//   ThrusterParticle, Particle - short-lived glowing particles (exhaust, collision ejecta, capture bursts)
+//   Crater          - one glowing impact scar on a planet's texture
+//   CelestialBody   - a planet / star / moon: procedural texture, craters, heat glow, orbit trail
+//   Hole            - a team's goal ring on one wall of the box
+//   Attractor       - the gravity well a ship fires
+// Physics forces between objects are applied in simulation.js; this file holds each
+// object's own state, motion and drawing.
 
+// ==========================================
+// QUATERNION
+// ==========================================
+// A unit quaternion q = (w, x, y, z) represents a rotation by angle a about axis n as
+// (cos(a/2), n*sin(a/2)). The ship's orientation is one quaternion; turning multiplies
+// it by a small rotation each frame. Unlike pitch/yaw/roll angles this never hits
+// gimbal lock, so the ship can loop in any direction.
 class Quaternion {
     constructor(w = 1, x = 0, y = 0, z = 0) {
         this.w = w; this.x = x; this.y = y; this.z = z;
     }
+    // Hamilton product: (this * q) = apply q first, then this
     mult(q) {
         return new Quaternion(
             this.w * q.w - this.x * q.x - this.y * q.y - this.z * q.z,
@@ -12,6 +33,7 @@ class Quaternion {
             this.w * q.z + this.x * q.y - this.y * q.x + this.z * q.w
         );
     }
+    // Re-scale to length 1 (repeated multiplication slowly drifts from unit length)
     normalize() {
         let mag = sqrt(this.w*this.w + this.x*this.x + this.y*this.y + this.z*this.z);
         this.w /= mag; this.x /= mag; this.y /= mag; this.z /= mag;
@@ -22,6 +44,7 @@ class Quaternion {
         let s = sin(halfAngle);
         return new Quaternion(cos(halfAngle), axis.x * s, axis.y * s, axis.z * s);
     }
+    // Rotates vector v by this quaternion: v' = q * (0, v) * q^-1
     rotateVector(v) {
         let qVec = new Quaternion(0, v.x, v.y, v.z);
         let qInv = new Quaternion(this.w, -this.x, -this.y, -this.z);
@@ -40,6 +63,7 @@ class Quaternion {
         if (axis.magSq() < 1e-10) return new Quaternion();
         return Quaternion.fromAxisAngle(axis.normalize(), acos(d));
     }
+    // Converts back to axis + angle, which is what p5's rotate(angle, axis) needs for drawing
     toAxisAngle() {
         let angle = 2 * acos(this.w);
         let s = sqrt(1 - this.w*this.w);
@@ -48,6 +72,9 @@ class Quaternion {
     }
 }
 
+// Rodrigues' rotation formula: rotates vector v by angle theta around unit axis k.
+//   v' = v cos(theta) + (k x v) sin(theta) + k (k . v)(1 - cos(theta))
+// Used to undo a planet's spin so a collision point can be found on its texture.
 function rotateAroundAxis(v, k, theta) {
   let cosT = cos(theta);
   let sinT = sin(theta);
@@ -59,6 +86,8 @@ function rotateAroundAxis(v, k, theta) {
   return p5.Vector.add(term1, p5.Vector.add(term2, term3));
 }
 
+// Base class for anything with mass that moves. Forces add up in `acc` during a
+// frame (a = F / m); each subclass's update() then integrates and clears it.
 class Entity {
   constructor(x, y, z, m) {
     this.pos = createVector(x, y, z);
@@ -195,18 +224,20 @@ class Ship extends Entity{
         return well;
     }
 
+    // One frame of motion: thruster particles, rotation, then position.
     update(bSize) {
-        // Handle Thruster Particle Logic
+        // Age and remove old thruster particles
         for (let i = this.exhaust.length - 1; i >= 0; i--) {
             this.exhaust[i].update();
             if (this.exhaust[i].life <= 0) this.exhaust.splice(i, 1);
         }
 
         if (this.activeThrust) {
-            // Emits particles in the exact opposite direction of the ship's thrust movement
+            // Emits particles in the exact opposite direction of the ship's thrust movement,
+            // starting just behind the hull (one frame ahead so they don't lag behind the ship)
             let exhaustDir = this.activeThrust.copy().mult(-1);
-            let spawnPos = p5.Vector.add(this.pos,this.vel, p5.Vector.mult(exhaustDir, this.radius * 1.5));
-            
+            let spawnPos = p5.Vector.add(this.pos, this.vel).add(p5.Vector.mult(exhaustDir, this.radius * 1.5));
+
             for (let i = 0; i < (this.boosting ? 5 : 2); i++) { // denser exhaust while boosting
                 let scatter = p5.Vector.random3D().mult(0.5*THRUSTER_PARTICLE_VEL_SCALE);
                 let pVel = p5.Vector.add(this.vel.copy(), p5.Vector.mult(exhaustDir, random(2, 5)*THRUSTER_PARTICLE_VEL_SCALE)).add(scatter);
@@ -214,7 +245,9 @@ class Ship extends Entity{
             }
         }
 
-        // Apply Flight Dynamics
+        // Rotation: turning keys build up angular velocity, which decays (angularDrag) so
+        // turns ease in and out. Each axis is applied as a small quaternion rotation in the
+        // ship's LOCAL frame (multiplying on the right), so "pitch up" is always relative to the nose.
         this.angularVel.mult(this.angularDrag);
         if (this.angularVel.x !== 0) {
             let qPitch = Quaternion.fromAxisAngle(createVector(1, 0, 0), this.angularVel.x);
@@ -225,11 +258,13 @@ class Ship extends Entity{
             this.orientation = this.orientation.mult(qYaw).normalize();
         }
 
+        // Semi-implicit Euler: velocity first (gravity + thrust), then position
         this.vel.mult(this.drag);
         this.vel.add(this.acc);
         this.pos.add(this.vel);
         this.acc.mult(0);
 
+        // Bounce off the walls of the box, losing 20% of the speed
         let halfBox = bSize / 2;
         if (this.pos.x > halfBox - this.radius) { this.pos.x = halfBox - this.radius; this.vel.x *= -0.8; }
         if (this.pos.x < -halfBox + this.radius) { this.pos.x = -halfBox + this.radius; this.vel.x *= -0.8; }
@@ -239,25 +274,30 @@ class Ship extends Entity{
         if (this.pos.z < -halfBox + this.radius) { this.pos.z = -halfBox + this.radius; this.vel.z *= -0.8; }
     }
 
+    // Ship model: a silver cone (nose along local -Z) with an engine block in team colour
     render() {
         push();
         translate(this.pos.x, this.pos.y, this.pos.z);
-        
+
         let axisAngle = this.orientation.toAxisAngle();
         if (axisAngle.angle !== 0) {
             rotate(axisAngle.angle, axisAngle.axis);
         }
 
+        // Both parts glow a little (emissive) so the ship never vanishes into shadow:
+        // the chase camera usually sees it from behind, away from the stars' light.
         noStroke();
-        fill(200, 200, 220);
         push();
-        rotateX(-PI/2); 
+        fill(200, 200, 220);
+        emissiveMaterial(60, 60, 75);
+        rotateX(-PI/2);
         cone(this.radius, this.radius * 2.5);
         pop();
 
         push();
         translate(0, 0, this.radius * 1.25);
-        fill(this.color[0], this.color[1], this.color[2]); // engine block in team colour
+        fill(this.color[0], this.color[1], this.color[2]); // engine block glows in team colour
+        emissiveMaterial(this.color[0] * 0.7, this.color[1] * 0.7, this.color[2] * 0.7);
         box(this.radius * 1.2);
         pop();
         
@@ -267,8 +307,12 @@ class Ship extends Entity{
 
 
 // ==========================================
-// THRUSTER PARTICLE CLASS 
+// PARTICLES
 // ==========================================
+// Both kinds drift in a straight line and fade out over their short life. They are
+// drawn with additive blending (see view.js), so overlapping particles glow brighter.
+
+// Exhaust puffs behind a thrusting ship, in the ship's team colour
 class ThrusterParticle {
     constructor(x, y, z, vel, color = [0, 200, 255]) {
         this.pos = createVector(x, y, z);
@@ -296,14 +340,17 @@ class ThrusterParticle {
     }
 }
 
+// Debris. Without a colour it is collision ejecta that cools from yellow to dark red;
+// with a colour (a team's) it is part of the burst when a planet is captured.
 class Particle {
-    constructor(x, y, z, vel) {
+    constructor(x, y, z, vel, color = null, life = 0, size = 0) {
         this.pos = createVector(x, y, z);
         this.vel = vel;
         this.acc = createVector(0, 0, 0);
-        this.life = random(10, 30);
+        this.color = color;
+        this.life = life || random(10, 30);
         this.maxLife = this.life;
-        this.size = random(1, 3);
+        this.size = size || random(1, 3);
     }
     update() {
         this.vel.add(this.acc);
@@ -316,14 +363,23 @@ class Particle {
         translate(this.pos.x, this.pos.y, this.pos.z);
         noStroke();
         let alpha = map(this.life, 0, this.maxLife, 0, 255);
-        fill(255, map(this.life, 0, this.maxLife, 50, 255), 0, alpha);
-        box(this.size); 
+        if (this.color) fill(this.color[0], this.color[1], this.color[2], alpha);
+        else fill(255, map(this.life, 0, this.maxLife, 50, 255), 0, alpha); // yellow-hot -> red as it cools
+        box(this.size);
         pop();
     }
 }
-var CRATER_LIMIT = 200;
-var CRATER_REDRAW_INTERVAL = 4;
-var num_craters = 0;
+
+// ==========================================
+// CRATERS
+// ==========================================
+var CRATER_LIMIT = 200;          // max glowing craters in the whole world (performance budget)
+var CRATER_REDRAW_INTERVAL = 4;  // planets with glowing craters redraw their texture every N frames
+var num_craters = 0;             // glowing craters currently alive (shared budget)
+
+// A crater is stored in texture coordinates (u, v in 0..1) so it spins with the planet.
+// The dark scar is painted permanently into the base texture when it is made; this object
+// only tracks the hot glow on top, which fades out (small craters cool faster).
 class Crater {
     constructor(u, v, size, initialLife, offsets) {
         this.u = u;
@@ -342,18 +398,33 @@ class Crater {
     }
 }
 
+// ==========================================
+// CELESTIAL BODY (planets, stars, moons)
+// ==========================================
+var TRAIL_LENGTH = 50;   // points kept in each orbit trail
+var TRAIL_EVERY = 3;     // record a trail point every N frames (50 x 3 = the last 2.5 s)
+
 class CelestialBody extends Entity {
   constructor(x, y, z, m) {
     super(x, y, z, m);
-    
-    this.r = Math.cbrt(this.mass) * 12; 
+
+    // Radius grows with the cube root of mass (constant density: volume ~ mass)
+    this.r = Math.cbrt(this.mass) * 12;
     this.vel = p5.Vector.random3D().mult(random(0.1, 0.8));
-    this.heat = 0; 
-    
+    this.heat = 0;   // 0..255, raised by impacts, drawn as an orange glow, cools each frame
+
+    // Each body spins about its own random axis (needed to place craters correctly)
     this.spinAxis = p5.Vector.random3D();
     this.spinAngle = random(TWO_PI);
     this.spinRate = random(0.01, 0.04);
 
+    // Orbit trail: recent positions, drawn as a fading line (T key in view.js)
+    this.trail = [];
+    this.age = 0;
+    this.trailColor = [200, 200, 220]; // replaced with the texture's average colour below
+    this.glowColor = [255, 255, 255];  // stars: emissive colour, sampled once from the texture
+
+    // Mass decides the type: stars > 9, gas giants > 4, rocky planets > 1.5, else moons
     if (this.mass > 9) this.type = 'sun';
     else if (this.mass > 4) this.type = 'gas_giant';
     else if (this.mass > 1.5) {
@@ -376,17 +447,36 @@ class CelestialBody extends Entity {
     // Each body gets a random phase so they don't all redraw on the same frame.
     this.texPhase = floor(random(CRATER_REDRAW_INTERVAL));
     
+    // Two textures: baseTex = the planet's surface plus its permanent scars;
+    // tex = baseTex plus the glowing (fading) craters. tex is what gets drawn.
     this.baseTex = createGraphics(this.texWidth, this.texHeight);
     this.generateBaseTexture();
     this.tex = createGraphics(this.texWidth, this.texHeight);
   }
 
+  // Average colour of a few points around the equator: used for the orbit trail, and
+  // for a star's glow (reading pixels back every frame would be slow, so do it once)
+  sampleColors() {
+    let sum = [0, 0, 0], n = 8;
+    for (let i = 0; i < n; i++) {
+      let c = this.baseTex.get(floor((i + 0.5) * this.texWidth / n), floor(this.texHeight / 2));
+      for (let k = 0; k < 3; k++) sum[k] += c[k] / n;
+    }
+    this.glowColor = sum;
+    // Brighten the trail colour so dark planets still leave a visible trail
+    let peak = max(sum[0], sum[1], sum[2], 1);
+    this.trailColor = sum.map(v => lerp(v * 255 / peak, 255, 0.25));
+  }
+
+  // Paints the body's surface into baseTex with Perlin noise, in 4x4-pixel blocks.
+  // Each type and biome maps noise values to its own palette.
   generateBaseTexture() {
     this.baseTex.colorMode(HSB, 360, 100, 100, 100);
     this.baseTex.noStroke();
     let bx = random(1000); let by = random(1000);
 
     if (this.type === 'sun') {
+      // Stars: red dwarf, yellow or blue-white, with a mottled surface
       let starType = random();
       if (starType < 0.3) { this.sunHue = 0; this.sunSat = 60; } 
       else if (starType < 0.6) { this.sunHue = 35; this.sunSat = 40; } 
@@ -401,7 +491,8 @@ class CelestialBody extends Entity {
         }
       }
     } else if (this.type === 'gas_giant') {
-      let baseHue = random(360); 
+      // Gas giants: horizontal bands (sine of latitude) warped by turbulence noise
+      let baseHue = random(360);
       for (let py = 0; py < this.texHeight; py+=4) {
         for (let px = 0; px < this.texWidth; px+=4) {
           let turb = noise(bx + px*0.02, by + py*0.04);
@@ -413,6 +504,8 @@ class CelestialBody extends Entity {
         }
       }
     } else if (this.type === 'terrestrial') {
+      // Rocky planets: noise height thresholds -> ocean / coast / land / mountain (per biome),
+      // plus a second noise layer of semi-transparent clouds on some biomes
       this.baseTex.colorMode(RGB, 255);
       for (let py = 0; py < this.texHeight; py+=4) {
         for (let px = 0; px < this.texWidth; px+=4) {
@@ -460,73 +553,131 @@ class CelestialBody extends Entity {
           }
         }
       }
-    } else { 
+    } else {
+      // Moons: grey rock with darker old-crater lines where a second noise field crosses 0.5
       this.baseTex.colorMode(RGB, 255);
       for (let py = 0; py < this.texHeight; py+=4) {
         for (let px = 0; px < this.texWidth; px+=4) {
           let n = noise(bx + px*0.08, by + py*0.08);
           let crater = abs(noise(bx + 50 + px*0.1, by + 50 + py*0.1) - 0.5);
           let gray = map(n, 0, 1, 60, 140);
-          if (crater < 0.1) gray -= 30; 
+          if (crater < 0.1) gray -= 30;
           this.baseTex.fill(gray, gray, gray);
           this.baseTex.rect(px, py, 4, 4);
         }
       }
     }
+    this.softenTexture();
+    this.sampleColors();
   }
 
-  drawJaggedShape(gfx, cx, cy, radius, offsets) {
+  // The surface is painted in 4x4 blocks (fast), which looks blocky up close. Redrawing the
+  // canvas onto itself through the browser's blur filter softens the block edges once,
+  // at creation. Done in raw canvas pixels, so the transform is reset for high-DPI screens.
+  softenTexture() {
+    let ctx = this.baseTex.drawingContext;
+    if (!ctx || !ctx.canvas) return;
+    let pd = this.baseTex.pixelDensity();
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.filter = `blur(${1.6 * pd}px)`;
+    ctx.drawImage(ctx.canvas, 0, 0);
+    ctx.restore();
+  }
+
+  // An irregular blob with one vertex per entry of `offsets` (each one jitters the radius
+  // at that angle), so no two craters have the same outline
+  // sx widens the shape horizontally (see poleStretch)
+  drawJaggedShape(gfx, cx, cy, radius, offsets, sx = 1) {
     gfx.beginShape();
-    let idx = 0;
-    for (let a = 0; a < TWO_PI; a += PI / 4) {
-      let r = radius * offsets[idx];
-      gfx.vertex(cx + cos(a) * r, cy + sin(a) * r);
-      idx++;
+    for (let i = 0; i < offsets.length; i++) {
+      let a = i * TWO_PI / offsets.length;
+      let r = radius * offsets[i];
+      gfx.vertex(cx + cos(a) * r * sx, cy + sin(a) * r);
     }
     gfx.endShape(CLOSE);
   }
 
+  // The texture is a longitude x latitude map: near the poles a whole row of pixels wraps
+  // around a tiny circle. Drawing a crater 1/cos(latitude) times wider in the texture
+  // keeps it round on the sphere instead of pinching into a wedge.
+  poleStretch(v) {
+    return min(1 / max(cos((v - 0.5) * PI), 0.01), 8);
+  }
+
+  // INTERACTION: called by simulation.js when this body is hit.
+  //   worldNormal - unit vector from this body's centre toward the impact point
+  //   deltaV      - how much the hit changed this body's speed (light bodies change more)
+  // Heats the body, then burns a crater where the hit landed on the spinning surface.
   applyImpact(worldNormal, deltaV) {
     this.heat = constrain(this.heat + deltaV * 40, 0, 255);
-    if (this.type === 'gas_giant' || this.type === 'sun') return;
+    if (this.type === 'gas_giant' || this.type === 'sun') return; // no solid surface to scar
 
+    // Undo the body's current spin so the impact direction is in texture space, then
+    // convert that direction to sphere UVs: longitude -> u, latitude -> v.
+    // p5 builds sphere() from (u, v) as  x = cos(phi) sin(theta), y = sin(phi), z = cos(phi) cos(theta)
+    // with theta = 2*PI*u and phi = PI*v - PI/2, so inverting it gives
+    //   u = atan2(x, z) / 2PI   (wrapped into 0..1)      v = 0.5 + asin(y) / PI
+    // (12/14/2026: the old formula, 0.5 - atan2(z, x) / 2PI, put every crater a quarter turn
+    // away from where the hit actually landed.)
     let localNormal = rotateAroundAxis(worldNormal, this.spinAxis, -this.spinAngle);
-    let u = 0.5 - (atan2(localNormal.z, localNormal.x) / TWO_PI);
+    let u = (atan2(localNormal.x, localNormal.z) / TWO_PI + 1) % 1;
     let v = 0.5 + (asin(constrain(localNormal.y, -1, 1)) / PI);
-    let craterSize = constrain(deltaV * 8, 5, 30); 
-    let initialLife = map(craterSize, 5, 30, 300, 800); 
+    // Harder hits make bigger craters that glow for longer
+    let craterSize = constrain(deltaV * 8, 5, 30);
+    let initialLife = map(craterSize, 5, 30, 300, 800);
 
     let offsets = [];
-    for (let a = 0; a < TWO_PI; a += PI / 4) offsets.push(random(0.7, 1.3));
+    for (let i = 0; i < 12; i++) offsets.push(random(0.75, 1.25));
 
     this.baseTex.blendMode(BLEND);
     this.baseTex.noStroke();
     this.baseTex.colorMode(RGB, 255);
-    
+
+    // Permanent scar: a faint light rim of thrown-out rock, then dark layers that stack up
+    // toward the middle, giving a soft-edged bowl instead of a hard blot. Every layer is
+    // semi-transparent so older scars show through. It is drawn three times, shifted one
+    // texture-width left and right, so a crater on the u=0/1 seam wraps around the sphere
+    // instead of being cut in half.
+    let layers = [   // [radius factor, r, g, b, alpha]
+      [2.0, 150, 135, 120, 30],
+      [1.5, 30, 22, 18, 45],
+      [1.15, 20, 15, 12, 60],
+      [0.8, 10, 8, 8, 80],
+      [0.5, 5, 5, 5, 90]];
     let seamOffsets = [0, -this.texWidth, this.texWidth];
-    for(let offsetX of seamOffsets) {
+    let sx = this.poleStretch(v);
+    for (let offsetX of seamOffsets) {
         let drawX = (u * this.texWidth) + offsetX;
         let py = v * this.texHeight;
-        this.baseTex.fill(15, 10, 10, 180); 
-        this.drawJaggedShape(this.baseTex, drawX, py, craterSize * 1.5, offsets);
-        this.baseTex.fill(5, 5, 5, 220); 
-        this.drawJaggedShape(this.baseTex, drawX, py, craterSize * 0.8, offsets);
+        for (let [k, r, g, b, a] of layers) {
+            this.baseTex.fill(r, g, b, a);
+            this.drawJaggedShape(this.baseTex, drawX, py, craterSize * k, offsets, sx);
+        }
     }
 
-    if(num_craters<CRATER_LIMIT){
-      num_craters+=1;
+    // The glowing part, if the world's crater budget allows
+    if (num_craters < CRATER_LIMIT) {
+      num_craters += 1;
       this.craters.push(new Crater(u, v, craterSize, initialLife, offsets));
       this.textureNeedsUpdate = true;
     }
-       
   }
 
   update() {
+    // Semi-implicit Euler, same as the ship
     this.vel.add(this.acc);
     this.pos.add(this.vel);
     this.acc.mult(0);
     this.spinAngle += this.spinRate;
-    
+
+    // Orbit trail
+    if (++this.age % TRAIL_EVERY === 0) {
+      this.trail.push([this.pos.x, this.pos.y, this.pos.z]);
+      if (this.trail.length > TRAIL_LENGTH) this.trail.shift();
+    }
+
+    // Heat cools off exponentially
     if (this.heat > 0.1) this.heat *= 0.985;
     else this.heat = 0;
 
@@ -548,7 +699,9 @@ class CelestialBody extends Entity {
         this.tex.image(this.baseTex, 0, 0); 
         
         if (hasActiveCraters) {
-            this.tex.blendMode(ADD); 
+            // Glow: orange rim + yellow-white core, added on top (ADD blending) so
+            // overlapping hot craters brighten instead of hiding each other
+            this.tex.blendMode(ADD);
             this.tex.noStroke();
             this.tex.colorMode(RGB, 255);
             
@@ -558,12 +711,13 @@ class CelestialBody extends Entity {
                 let alpha = constrain(map(c.life, 0, c.maxLife, 0, 255), 0, 255);
                 
                 let seamOffsets = [0, -this.texWidth, this.texWidth];
+                let sx = this.poleStretch(c.v);
                 for(let offsetX of seamOffsets) {
                     let drawX = px + offsetX;
                     this.tex.fill(255, 60, 0, alpha * 0.8);
-                    this.drawJaggedShape(this.tex, drawX, py, c.size * 1.2, c.offsets);
+                    this.drawJaggedShape(this.tex, drawX, py, c.size * 1.2, c.offsets, sx);
                     this.tex.fill(255, 200, 100, alpha);
-                    this.drawJaggedShape(this.tex, drawX, py, c.size * 0.6, c.offsets);
+                    this.drawJaggedShape(this.tex, drawX, py, c.size * 0.6, c.offsets, sx);
                 }
             }
             this.tex.blendMode(BLEND); 
@@ -572,6 +726,7 @@ class CelestialBody extends Entity {
     }
   }
 
+  // Perfectly elastic bounce off the box walls; a hard bounce heats the body up
   checkEdges(bSize) {
     let halfBox = bSize / 2;
     let heatGain = 0;
@@ -588,17 +743,22 @@ class CelestialBody extends Entity {
     if (heatGain > 0) this.heat = constrain(this.heat + (heatGain * 5), 0, 255);
   }
 
+  // The textured, spinning sphere (stars also glow with their own light)
   renderSolid() {
     push();
     translate(this.pos.x, this.pos.y, this.pos.z);
     rotate(this.spinAngle, this.spinAxis);
     noStroke();
-    if (this.type === 'sun') emissiveMaterial(this.tex.get(128,64)); 
+    if (this.type === 'sun') emissiveMaterial(this.glowColor[0], this.glowColor[1], this.glowColor[2]);
     texture(this.tex);
     sphere(this.r, 24, 24);
     pop();
   }
 
+  // Transparent shells drawn after all solid objects (back to front, see view.js):
+  //   1. a heat glow just above the surface after impacts
+  //   2. a two-layer atmosphere tinted by biome (stars get a corona); it swells and
+  //      shifts toward orange while the body is hot
   renderAtmosphere() {
     if (this.heat > 1) {
       push();
@@ -609,7 +769,7 @@ class CelestialBody extends Entity {
       pop();
     }
 
-    if (this.type === 'moon' || this.biome === 'venus') return; 
+    if (this.type === 'moon' || this.biome === 'venus') return; // airless / clouds are the surface
 
     push();
     translate(this.pos.x, this.pos.y, this.pos.z);
