@@ -1,0 +1,194 @@
+
+Skip To Content
+Dashboard
+Riley Mohr
+Account
+Dashboard
+Courses
+Groups
+Calendar
+Inbox
+History
+Search
+10
+Help
+COMPUTER 3920-01
+Assignments
+🎉 Final Project — Computer Graphics
+
+PLT Fall 2026
+Home
+Announcements
+Assignments
+Discussions
+Grades9
+People
+Pages
+Syllabus
+Quizzes
+Modules
+Collaborations
+Office 365
+Karrmann Library
+LinkedIn Learning
+Zoom
+Navigate for Staff
+Navigate for Students
+Campus Student Resources
+Search
+Course Materials
+🎉 Final Project — Computer Graphics
+Due Friday by 11:59pm Points 60 Submitting a file upload Available after Nov 13 at 12am
+🌟 Introduction
+We’re almost at the end of the semester — can you believe it?! You’ve explored interactive 2D art, 3D modeling, rigging and animation, shaders, and even gameplay. Now it’s time for the Final Project, your chance to stretch creatively, technically, and artistically.
+
+This project is wide open. You can:
+✨ Extend something you already built and make it polished, deeper, or more ambitious
+✨ Combine multiple earlier assignments into one powerful final piece
+✨ Or create something entirely new — something you wanted to make but never had the chance
+
+Let’s run for the light, finish strong, and make something fun, expressive, and personal to close out the semester!
+
+ 
+
+🧪 Project Options
+You may build any project that falls within the broad umbrella of computer graphics, generative AI, or interactive digital art. You are welcome to use any tool or pipeline we covered, including:
+
+🎨 p5.js — 2D interactive sketches, procedural art, user interaction
+
+🧱 Blender 3D Modeling — characters, environments, objects, procedural materials
+
+🤖 Rigging & Animation — character rigs, motion cycles, keyframed animations
+
+🔦 Shaders — GPU-based effects in Blender, Unity, or p5.js (GLSL, HLSL, Shader Graph)
+
+💠 AI Tools — AI-generated textures, model assists, concept art, or procedural scripts
+
+🌐 Mixed Media — combine multiple tools, formats, or techniques
+
+Feel free to incorporate scanning, generative AI models, physics systems, sound, or anything else that supports your concept.
+
+ 
+
+🎯Rubric (40 points total)
+Your project will be graded in four areas, each worth 10 points:
+
+📂 Sources (10 pts) – You’ve included original material or unique images to guide any AI-generated content. Your AI prompts are clearly written and thoughtfully engineered.
+
+💻 Code (10 pts) – Your code is easy to follow: clean, well-commented, and logically organized.
+
+🎨 Graphics (10 pts) – Your final is creative and well built. It shows clear effort and originality.
+
+📝 Analysis (10 pts) – You followed the submission format, clearly explained your process, and reflected on your work. You suggest ways the assignment (or your project) could be improved or extended.
+
+ 
+
+📝 README Template
+If you’re new to Markdown, check out this guide: Markdown Guide (Basic Syntax)
+
+## 🎨 Title  
+Write your project title here.  
+
+---
+
+## ✨ Description  
+Explain the inspiration for your final.  
+Why did you choose this idea?  
+
+---
+
+## ⚙️ Setup  
+How should someone run your code?  
+What technologies, libraries, or tools did you use (e.g., p5.js, ml5.js, audio features, AI tools)?  
+
+---
+
+## 🔍 Reflection  
+How could you improve or extend your project in the future?  
+What challenges did you face while building it?  
+Do you have any critiques, suggestions, or opinions about this assignment?  
+
+---
+🌈 Let’s Have Fun
+This is your chance to explore the tools you enjoyed the most — or the ones you meant to try! Use this assignment to celebrate how far you’ve come, experiment boldly, and leave the semester with something you're genuinely excited to show off.
+
+When you're ready, let’s make that final zip file sparkle. ✨
+
+
+
+
+
+
+
+
+since this is a game, perhaps you could test its playability by seeing in dreamer3 can play it or something. do keep in mind this computer is a framework 16. 
+
+if you need to change some parts of the game to make it more playable, feel free; i don't think it's particularly playable at the moment in terms of getting the objectives done. git versioning exists for a reason. although perhaps backing up the current may be good as well before edits.
+
+note that this was done as assignment1 and you can see the prompts i used to get here by looking at "C:\Users\iwbmo\Desktop\College\2026-Fall\Computer Graphics\p5 project 1\Assignment1 Web Graphics with p5.js\sources\prompts.txt"
+
+
+
+
+
+
+
+
+
+12/12/2026 prompt 2+
+yeah commit it
+let me choose to watch a bot play instead of playing myself and let me jump in if it want
+add a competitive mode where there are like several different ships that try to get into different goals, or like a teams mode with teams of a settable size and changable skill level comparable to the skill distribution in mario kart wii across the players or something. let there be an option where you can just observe, either as a player or by that long removed view in old versions where you look in from the outside so you can watch them all play against each other.
+don't ask for confirmations to do things, just get it done
+
+12/13/2026
+continue, my computer fans are being stupid and not running when my computer is burning up so it just crashed twice. continue the stuffs and i guess fix the computer problem while you're at if it need be
+
+make ai use very very advanced math so that their moves actually do things that accomplish their goal and don't just score by random chance
+
+my computer keeps on overheating and crashing
+idk why my fan isn't working this is stupid 
+background shell command didn't finish cuz stupid framework 16 started lagging more and more AGAIN until it lagged so much the display looked all weird AGAIN. make fan auto turn on for framework 16 when it starts overheating like it should do by defualt!!! this is stupid!!!
+
+why did i never hear the fan turn on once even while it was overheating? fix the fan
+
+
+"Why you didn't hear it: at these temperatures the Framework 16's fans can be very quiet." turn up load so it gets super hot and turns fans onto high i want to hear it
+
+Windows PowerShell 5.1
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+PS C:\Users\iwbmo> framework_tool --thermal
+framework_tool : The term 'framework_tool' is not recognized as the name of a cmdlet, function, script file, or
+operable program. Check the spelling of the name, or if a path was included, verify that the path is correct and try
+again.
+At line:1 char:1
++ framework_tool --thermal
++ ~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (framework_tool:String) [], CommandNotFoundException
+    + FullyQualifiedErrorId : CommandNotFoundException
+
+PS C:\Users\iwbmo> 
+
+
+The windows driver has been enabled since BIOS 3.06.
+Please install the latest BIOS and drivers
+
+[ERROR] Failed to find Windows driver. Error { code: HRESULT(0x80070002), message: "The system cannot find the file specified." }
+[ERROR] Failed to communicate with EC. Reason: "Failed to initialize"
+Failed to read thermal information: DeviceError("Failed to read temperature sensors")
+
+Press ENTER to exit...
+
+ok i guess my fan may be broken then???????? idk for sure though
+can you make a script i can run that lets me set the temperature of the computer
+
+
+12/13/2026
+my computer keeps on fkn breaking, i just got prompted to put in a bitlocker thing and that is sooo annoying and it's asking me now on attempted startup to clear some sort of vcache thing or smoething and i keep on saying nocuz i don't want anything wiped
+pelase fix the computer
+
+
+12/14/2026
+okay whatever i started it today and for some reason things stopped crashing during the auto update and it didn't even ask me for the key. i ran your bat script anyways when i got back in. anyways please make the project better and good for submission
+
